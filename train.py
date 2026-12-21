@@ -1,4 +1,3 @@
-
 """
 DeliveryIQ - Model Training
 Compares model configurations using a stratified 60/20/20 split.
@@ -57,6 +56,53 @@ def get_metrics(y_true, probabilities, threshold):
     }
 
 
+def print_error_analysis(X_test, y_test, probabilities, threshold):
+    """Print the individual test orders the model got wrong."""
+
+    errors = X_test.copy()
+    errors["actual"] = y_test
+    errors["prob_late"] = probabilities.round(3)
+    errors["pred"] = (probabilities >= threshold).astype(int)
+
+    false_positives = errors[(errors["actual"] == 0) & (errors["pred"] == 1)]
+    false_negatives = errors[(errors["actual"] == 1) & (errors["pred"] == 0)]
+
+    print("\n=== Error analysis: false positives (false alarms) ===")
+    print(false_positives.to_string() if len(false_positives) else "None")
+
+    print("\n=== Error analysis: false negatives (missed late orders) ===")
+    print(false_negatives.to_string() if len(false_negatives) else "None")
+
+
+def print_subgroup_check(X_test, y_test, probabilities, threshold):
+    """Print recall and false-alarm rate for weather and peak-hour groups."""
+
+    preds = (probabilities >= threshold).astype(int)
+    y_arr = y_test.to_numpy()
+    rows = []
+
+    for col in ["is_rainy", "is_peak_hour"]:
+        for value in [0, 1]:
+            mask = (X_test[col] == value).to_numpy()
+            if mask.sum() == 0:
+                continue
+
+            tn, fp, fn, tp = confusion_matrix(
+                y_arr[mask], preds[mask], labels=[0, 1]
+            ).ravel()
+
+            rows.append({
+                "group": f"{col}={value}",
+                "orders": int(mask.sum()),
+                "late_orders": int(tp + fn),
+                "recall": round(tp / (tp + fn), 2) if (tp + fn) else None,
+                "false_alarm_rate": round(fp / (fp + tn), 2) if (fp + tn) else None,
+            })
+
+    print("\n=== Subgroup check (test set) ===")
+    print(pd.DataFrame(rows).to_string(index=False))
+
+
 def train_and_save() -> pd.DataFrame:
     """Compare models, tune cutoff on validation, and evaluate on test."""
 
@@ -65,7 +111,7 @@ def train_and_save() -> pd.DataFrame:
     X = orders[SAFE_FEATURES]
     y = orders[TARGET_COL]
 
-    # Stratified 60 / 20 / 20 split.
+    # Stratified 60 / 20 / 20 split (done BEFORE fitting any transformer).
     X_pool, X_test, y_pool, y_test = train_test_split(
         X,
         y,
@@ -92,6 +138,7 @@ def train_and_save() -> pd.DataFrame:
         ("RandomForest(depth=None)", "RandomForest", RandomForestClassifier(n_estimators=100, max_depth=None, random_state=42)),
     ]
 
+    all_results = []
     family_results = {}
     best_name = ""
     best_f1 = -1.0
@@ -116,6 +163,7 @@ def train_and_save() -> pd.DataFrame:
                 f1_score(y_val, val_preds, zero_division=0), 2
             ),
         }
+        all_results.append(result)
 
         if (
             family not in family_results
@@ -141,10 +189,12 @@ def train_and_save() -> pd.DataFrame:
         ]
     )
 
-    print("\n=== DeliveryIQ Validation Scoreboard ===")
+    print("\n=== All seven configurations (same validation split) ===")
+    print(pd.DataFrame(all_results).to_string(index=False))
+
+    print("\n=== DeliveryIQ Validation Scoreboard (best per model family) ===")
     print(scoreboard.to_string(index=False))
-    print("\nAll seven configurations were evaluated.")
-    print(f"Selected model: {best_name}")
+    print(f"\nSelected model: {best_name}")
 
     # Tune warning cutoff using validation probabilities only.
     val_probabilities = best_pipe.predict_proba(X_val)[:, 1]
@@ -158,6 +208,11 @@ def train_and_save() -> pd.DataFrame:
 
     print("\n=== Validation Threshold Analysis ===")
     print(threshold_results.to_string(index=False))
+
+    print(
+        "\nDistinct predicted probabilities on validation: "
+        f"{sorted(set(val_probabilities.round(3)))}"
+    )
 
     # Prefer higher recall when F1 scores are tied.
     best_threshold_row = max(
@@ -190,8 +245,12 @@ def train_and_save() -> pd.DataFrame:
     print("\nConfusion matrix values:")
     print(f"TN (correctly predicted on-time): {test_result['TN']}")
     print(f"FP (false late warning):          {test_result['FP']}")
-    print(f"FN (missed late order):            {test_result['FN']}")
+    print(f"FN (missed late order):           {test_result['FN']}")
     print(f"TP (correctly detected late):     {test_result['TP']}")
+
+    # Specific mistakes and subgroup check (diagnostics only; nothing is tuned here).
+    print_error_analysis(X_test, y_test, test_probabilities, selected_threshold)
+    print_subgroup_check(X_test, y_test, test_probabilities, selected_threshold)
 
     # Save the selected model pipeline.
     ARTIFACT_PATH.parent.mkdir(parents=True, exist_ok=True)
