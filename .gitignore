@@ -1,0 +1,18 @@
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Model artifacts and generated logs
+artifacts/
+*.joblib
+
+# Environment files
+.env
+
+# VS Code
+.vscode/
