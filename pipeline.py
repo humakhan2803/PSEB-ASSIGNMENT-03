@@ -1,4 +1,3 @@
-
 import pandas as pd
 
 from sklearn.compose import ColumnTransformer
@@ -19,6 +18,9 @@ SAFE_FEATURES = [
 ]
 
 TARGET_COL = "is_late"
+
+# Single source of truth for the warning cutoff (used by train, predict and app).
+DEFAULT_THRESHOLD = 0.25
 
 # Continuous/numeric features
 NUMERIC_FEATURES = [
