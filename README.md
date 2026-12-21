@@ -1,349 +1,139 @@
-
 # DeliveryIQ: QuickBite Late-Delivery Warning App
 
-An end-to-end machine learning application that predicts the risk of late food delivery using checkout-time information.
+An end-to-end tabular machine learning app that predicts the risk of a late food delivery (more than 30 minutes) using only information available at checkout.
 
-DeliveryIQ is an educational decision-support application. It provides a late-delivery risk warning, not a guaranteed delivery-time estimate.
+It is an educational decision-support tool. It gives a risk warning, not a guaranteed delivery time.
 
-## 1. Project Overview
+## 1. Features
 
-QuickBite wants to identify orders that may arrive more than 30 minutes late.
-
-DeliveryIQ uses checkout-time order information to estimate late-delivery risk and help operations teams identify potentially delayed orders.
-
-The application supports:
-- Single-order prediction.
-- Batch CSV prediction.
-- Input validation using Pydantic.
-- Rejected-row logging.
-- Adjustable probability threshold.
-- Downloadable prediction results.
-- Model Card and model limitations.
+- Leakage-safe pipeline (split first, then impute / encode / scale inside a `Pipeline`)
+- Baseline vs. real model comparison on the same validation split
+- Validation-based cutoff selection and a sealed test evaluation
+- Saved pipeline (`joblib`) reloaded for prediction
+- Pydantic input validation before every prediction
+- Rejected-row logging for batch uploads
+- Streamlit app: single-order prediction, batch CSV upload, results download, Model Card viewer
+- Automated tests with pytest
 
 ## 2. Project Structure
 
 ```text
-08_deliveryiq_starter/
-│
+.
 ├── data/
-│   ├── delivery_orders.csv
-│   └── new_orders.csv
-│
-├── artifacts/
-│   ├── deliveryiq_v1.joblib
-│   └── rejected_orders.csv
-│
+│   ├── delivery_orders.csv      # 300 fictional QuickBite orders (training data)
+│   └── new_orders.csv           # sample orders for batch prediction
 ├── tests/
 │   └── test_deliveryiq.py
-│
-├── pipeline.py
-├── train.py
-├── predict.py
-├── app.py
+├── pipeline.py                  # features + preprocessing Pipeline + shared cutoff
+├── train.py                     # split, model comparison, cutoff selection, test, save
+├── predict.py                   # Pydantic validation + single/batch scoring
+├── app.py                       # Streamlit UI
 ├── MODEL_CARD.md
 ├── README.md
+├── requirements.txt
 └── .gitignore
 ```
 
-Generated artifacts are created when the training and prediction scripts run.
+`artifacts/` (saved model and rejected-row log) is created when you run the scripts and is not committed to Git.
 
-## 3. Technologies Used
+## 3. Setup
 
-- Python 3.12
-- Pandas
-- NumPy
-- Scikit-learn
-- Pydantic
-- Joblib
-- Streamlit
-- Pytest
+Python 3.12 is recommended.
 
-## 4. Dataset and Target
+```bash
+git clone https://github.com/humakhan2803/PSEB-ASSIGNMENT-03.git
+cd PSEB-ASSIGNMENT-03
 
-Dataset: `data/delivery_orders.csv`
+python -m venv .venv
 
-The dataset contains 300 fictional QuickBite delivery orders.
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
 
-Target variable:
+pip install -r requirements.txt
+```
 
-`is_late`
+If the project files are inside a subfolder, `cd` into that folder before running the commands below.
 
-The model predicts whether an order is likely to be late.
+## 4. Run
 
-### Checkout-safe features
+Run training first. It creates the saved model that prediction and the app need.
 
-- `distance_km`
-- `item_count`
-- `estimated_prep_mins`
-- `is_rainy`
-- `is_peak_hour`
-- `estimated_total_mins`
+```bash
+python train.py            # compares models, picks cutoff, evaluates on test, saves the model
+python predict.py          # scores data/new_orders.csv with the saved model
+python -m pytest -v tests  # runs tests
+streamlit run app.py       # opens the app (usually http://localhost:8501)
+```
 
-### Domain feature engineering
+## 5. Problem Framing and Leakage Check
 
-The application calculates:
+- **Target (y):** `is_late` (1 = order arrived more than 30 minutes late)
+- **Safe features (X):** `distance_km`, `item_count`, `estimated_prep_mins`, `is_rainy`, `is_peak_hour`, plus the engineered `estimated_total_mins = estimated_prep_mins + 2 * distance_km`
+- **Rejected columns:**
+  - `order_id`: identifier, no predictive meaning
+  - `actual_prep_mins`: only known after the kitchen finishes (future information)
+  - `delivery_mins`: only known after delivery (future information; it directly defines the target)
 
-`estimated_total_mins = estimated_prep_mins + 2 * distance_km`
+## 6. Pipeline
 
-### Leakage prevention
+- Stratified split 60% train / 20% validation / 20% test, `random_state=42`, done before any fitting
+- Numeric features (`distance_km`, `item_count`, `estimated_prep_mins`, `estimated_total_mins`): `SimpleImputer(median)` then `StandardScaler`
+- Binary flags (`is_rainy`, `is_peak_hour`) treated as categorical: `SimpleImputer(most_frequent)` then `OneHotEncoder(handle_unknown="ignore")`
+- Everything is combined with `ColumnTransformer` and `Pipeline`, so preprocessing is fitted on training data only
 
-The following columns are excluded from model training:
+## 7. Models and Results
 
-- `order_id`: Identifier only.
-- `actual_prep_mins`: Not available at checkout.
-- `delivery_mins`: Only available after delivery.
+Seven configurations were compared on the same validation split: Dummy baseline, LogisticRegression, DecisionTree (depth 2 and 3), RandomForest (depth 3, 5 and None).
 
-This ensures the model uses information available at the prediction moment.
-
-## 5. Machine Learning Pipeline
-
-The preprocessing and model steps are combined using Scikit-learn Pipeline and ColumnTransformer.
-
-### Numeric preprocessing
-
-- SimpleImputer using median strategy.
-- StandardScaler.
-
-### Categorical preprocessing
-
-- SimpleImputer using most-frequent strategy.
-- OneHotEncoder with `handle_unknown="ignore"`.
-
-### Model comparison
-
-Seven configurations were evaluated:
-
-- DummyClassifier baseline.
-- LogisticRegression.
-- DecisionTree with max_depth 2.
-- DecisionTree with max_depth 3.
-- RandomForest with max_depth 3.
-- RandomForest with max_depth 5.
-- RandomForest without a maximum depth.
-
-The data was split using stratified sampling:
-
-| Dataset | Percentage |
-|---|---:|
-| Training | 60% |
-| Validation | 20% |
-| Testing | 20% |
-
-Random state: `42`
-
-### Validation results
-
-Metrics were calculated at the default prediction threshold of 0.50.
-
-| Model | Precision | Recall | F1 |
+| Model (best per family) | Precision | Recall | F1 |
 |---|---:|---:|---:|
 | DummyClassifier | 0.00 | 0.00 | 0.00 |
 | LogisticRegression | 0.60 | 0.43 | 0.50 |
 | DecisionTree (depth 2) | 0.62 | 0.71 | 0.67 |
 | RandomForest (depth 5) | 0.62 | 0.71 | 0.67 |
 
-Selected model:
+**Selected model:** `DecisionTreeClassifier(max_depth=2)` (highest validation F1, tied with the best RandomForest; chosen for simplicity and interpretability).
 
-`DecisionTreeClassifier(max_depth=2)`
+**Cutoff:** 0.25. All tested cutoffs (0.25 to 0.50) gave identical validation metrics, so 0.25 is a chosen operating setting, not a proven optimum.
 
-The selected model achieved the highest validation F1 score, tied with the best RandomForest configuration.
-
-## 6. Threshold Analysis
-
-The selected model was evaluated on the validation set at five probability thresholds.
-
-| Threshold | Precision | Recall | F1 |
-|---|---:|---:|---:|
-| 0.25 | 0.625 | 0.714 | 0.667 |
-| 0.30 | 0.625 | 0.714 | 0.667 |
-| 0.35 | 0.625 | 0.714 | 0.667 |
-| 0.40 | 0.625 | 0.714 | 0.667 |
-| 0.50 | 0.625 | 0.714 | 0.667 |
-
-All tested thresholds produced identical validation metrics.
-
-The selected application cutoff is `0.25`.
-
-This is a chosen operating setting, not a demonstrated improvement over the other tested thresholds.
-
-## 7. Final Test Evaluation
-
-The final model and selected cutoff were evaluated on the held-out test set.
-
-| Metric | Test Result |
-|---|---:|
-| Precision | 0.600 |
-| Recall | 0.429 |
-| F1 | 0.500 |
-
-### Test Confusion Matrix
+**Held-out test result (cutoff 0.25):** precision 0.600, recall 0.429, F1 0.500.
 
 | | Predicted On-Time | Predicted Late |
 |---|---:|---:|
 | Actual On-Time | 51 (TN) | 2 (FP) |
 | Actual Late | 4 (FN) | 3 (TP) |
 
-Interpretation:
+The test set has only 60 orders and 7 late orders, so these numbers are indicative only. See `MODEL_CARD.md` for error analysis, subgroup checks and limitations.
 
-- TN = 51: Correctly identified on-time orders.
-- FP = 2: On-time orders incorrectly flagged as late.
-- FN = 4: Late orders missed by the model.
-- TP = 3: Late orders correctly identified.
+## 8. Input Validation
 
-The test set contains only 60 records and 7 late orders. Results should be interpreted cautiously.
+Pydantic checks every order before `predict_proba` is called.
 
-## 8. Input Validation and Rejected Rows
-
-Pydantic validates checkout inputs before prediction.
-
-Validation rules include:
-
-| Feature | Validation |
+| Feature | Rule |
 |---|---|
-| distance_km | Greater than 0 and at most 50 |
-| item_count | Between 1 and 50 |
-| estimated_prep_mins | Between 1 and 120 |
+| distance_km | greater than 0 and at most 50 |
+| item_count | whole number from 1 to 50 |
+| estimated_prep_mins | from 1 to 120 |
 | is_rainy | 0 or 1 |
 | is_peak_hour | 0 or 1 |
 
-Invalid batch rows are rejected rather than scored.
+Invalid rows in a batch file are not scored. They are shown in the app and logged to `artifacts/rejected_orders.csv` with timestamp, source file, row number, raw input and reason.
 
-Rejected records are logged in:
+## 9. Streamlit App
 
-`artifacts/rejected_orders.csv`
+- **Single order:** enter the five checkout values and get the late probability and warning.
+- **Batch CSV:** upload a CSV with columns `distance_km, item_count, estimated_prep_mins, is_rainy, is_peak_hour`. The app shows totals, scored rows, rejected rows, warnings, and a download button.
+- **Cutoff slider:** default 0.25.
+- **Model Card:** viewable inside the app.
 
-The log includes:
-- Timestamp.
-- Source filename.
-- Source row number.
-- Raw input.
-- Rejection reason.
+## 10. Limitations and Responsible Use
 
-## 9. Installation and Setup
+- Small, fictional dataset; real-world performance may differ.
+- Test recall is 0.429, so many genuinely late orders are missed.
+- Fairness across areas and restaurants has not been tested; weather and seasonal drift are possible.
+- Do not use ML for deterministic rules such as a delivery fee of `distance_km * PKR 50`. Use a direct calculation.
+- Do not use a prediction as the only basis for penalising drivers or rejecting customer complaints.
 
-Python 3.12 is recommended.
-
-Create and activate a virtual environment if one is not already active.
-
-Install the project requirements:
-
-```bash
-pip install -r week3/requirements.txt
-```
-
-If running commands directly from the assignment folder, activate the existing environment and use the commands below.
-
-## 10. Run the Application
-
-From the assignment folder:
-
-### Train the model
-
-```bash
-python train.py
-```
-
-This compares candidate models, performs validation threshold analysis, evaluates the selected model on the held-out test set, and saves:
-
-`artifacts/deliveryiq_v1.joblib`
-
-### Run batch prediction
-
-```bash
-python predict.py
-```
-
-This loads the saved model and scores:
-
-`data/new_orders.csv`
-
-### Run tests
-
-```bash
-python -m pytest -v tests
-```
-
-### Launch Streamlit
-
-```bash
-streamlit run app.py
-```
-
-Open the local URL displayed in the terminal, usually:
-
-`http://localhost:8501`
-
-## 11. Application Features
-
-### Single Order Prediction
-
-Enter:
-- Distance.
-- Number of items.
-- Estimated preparation time.
-- Rainy weather indicator.
-- Peak-hour indicator.
-
-The app displays the predicted late probability and warning decision.
-
-### Batch CSV Prediction
-
-Upload a CSV containing the five required checkout-time columns.
-
-The app displays:
-- Total orders.
-- Successfully scored orders.
-- Rejected orders.
-- Late warnings.
-- Individual prediction results.
-
-Prediction results can be downloaded as a CSV file.
-
-### Model Card
-
-The application includes the Model Card, covering intended use, data, model performance, cutoff selection, limitations, and responsible use.
-
-## 12. Testing
-
-The project includes automated tests for:
-
-- Model training and fresh-process prediction.
-- Invalid-order rejection.
-
-Latest test result:
-
-`2 passed`
-
-## 13. Limitations and Responsible Use
-
-- The dataset is small and fictional.
-- Only a few late examples are available in validation and test data.
-- Test recall is 0.429, meaning some genuinely late orders were missed.
-- Real-world performance may differ.
-- Area-level fairness checks are required before production use.
-- Weather and seasonal changes may cause model drift.
-- Predictions are risk estimates, not guarantees.
-
-Do not use machine learning for deterministic delivery charges such as:
-
-`distance_km * PKR 50`
-
-Use a direct calculation for that business rule.
-
-The model should not be the sole basis for operational or customer-impacting decisions.
-
-## 14. Project Status
-
-DeliveryIQ demonstrates an end-to-end tabular machine learning workflow:
-
-- Feature engineering.
-- Data preprocessing.
-- Model comparison.
-- Validation threshold analysis.
-- Held-out test evaluation.
-- Model serialization.
-- Input validation.
-- Batch inference.
-- Streamlit deployment interface.
-- Automated testing.
-- Model documentation.
+See `MODEL_CARD.md` for the full discussion.
