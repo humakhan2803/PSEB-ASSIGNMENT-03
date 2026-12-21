@@ -5,12 +5,14 @@ DeliveryIQ - Streamlit Late-Delivery Warning App
 Features:
 1. Single-order prediction
 2. Batch CSV upload and prediction
-3. Rejected-row reporting
+3. Rejected-row reporting and logging
 4. Prediction results download
 5. Model Card display
 """
 
 from pathlib import Path
+from datetime import datetime, timezone
+import json
 
 import joblib
 import pandas as pd
@@ -19,6 +21,7 @@ import streamlit as st
 from pydantic import ValidationError
 from predict import (
     ARTIFACT_PATH,
+    REJECTED_LOG_PATH,
     score_order,
     DEFAULT_THRESHOLD,
 )
@@ -224,11 +227,9 @@ if uploaded_file is not None:
     if st.button("Score Uploaded CSV", type="primary"):
 
         try:
-            # Read the uploaded file directly into a DataFrame.
             uploaded_file.seek(0)
             input_df = pd.read_csv(uploaded_file)
 
-            # Check required columns.
             missing_columns = [
                 col for col in REQUIRED_COLUMNS
                 if col not in input_df.columns
@@ -245,10 +246,11 @@ if uploaded_file is not None:
                 st.error("The uploaded CSV contains no data rows.")
                 st.stop()
 
-            # Score each row using the existing prediction function.
             results = []
+            rejected_records = []
 
-            for _, row in input_df.iterrows():
+            # Score each row and collect rejected rows for logging.
+            for idx, row in input_df.iterrows():
 
                 raw_order = {
                     col: row[col]
@@ -270,14 +272,61 @@ if uploaded_file is not None:
 
                 except (ValidationError, ValueError, TypeError) as err:
 
+                    if isinstance(err, ValidationError):
+                        rejection_reason = err.errors()[0]["msg"]
+                    else:
+                        rejection_reason = str(err)
+
                     results.append({
                         **row.to_dict(),
                         "prob_late": None,
                         "warn_late": False,
-                        "status": f"REJECTED: {err}",
+                        "status": f"REJECTED: {rejection_reason}",
+                    })
+
+                    rejected_records.append({
+                        "logged_at": datetime.now(
+                            timezone.utc
+                        ).isoformat(),
+                        "source_file": uploaded_file.name,
+                        "source_row": idx + 2,
+                        "raw_input": json.dumps(
+                            raw_order,
+                            default=str,
+                        ),
+                        "rejection_reason": rejection_reason,
                     })
 
             batch_results = pd.DataFrame(results)
+
+            # Log rejected rows to the same file used by predict.py.
+            if rejected_records:
+
+                try:
+                    REJECTED_LOG_PATH.parent.mkdir(
+                        parents=True,
+                        exist_ok=True,
+                    )
+
+                    rejected_df = pd.DataFrame(rejected_records)
+
+                    rejected_df.to_csv(
+                        REJECTED_LOG_PATH,
+                        mode="a",
+                        header=not REJECTED_LOG_PATH.exists(),
+                        index=False,
+                    )
+
+                    st.info(
+                        f"{len(rejected_records)} rejected row(s) "
+                        f"logged to {REJECTED_LOG_PATH}"
+                    )
+
+                except OSError as log_error:
+                    st.warning(
+                        "Predictions completed, but rejected rows "
+                        f"could not be saved to the log: {log_error}"
+                    )
 
             # Summary metrics.
             valid_mask = batch_results["status"] == "OK"
@@ -370,7 +419,6 @@ if MODEL_CARD_PATH.exists():
         st.markdown(model_card_text)
 
 else:
-
     st.warning(
         "MODEL_CARD.md was not found. "
         "Please create the Model Card in the project folder."
