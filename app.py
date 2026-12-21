@@ -1,4 +1,3 @@
-
 """
 DeliveryIQ - Streamlit Late-Delivery Warning App
 
@@ -15,7 +14,8 @@ from pathlib import Path
 import joblib
 import streamlit as st
 
-from predict import ARTIFACT_PATH, score_order, score_csv
+from pipeline import DEFAULT_THRESHOLD
+from predict import ARTIFACT_PATH, score_csv, score_order
 
 
 ROOT = Path(__file__).resolve().parent
@@ -46,7 +46,7 @@ st.caption(
 
 if not ARTIFACT_PATH.exists():
     st.error(
-        "Model artifact not found. Run python train.py before starting the app."
+        "Model artifact not found. Run `python train.py` before starting the app."
     )
     st.stop()
 
@@ -70,9 +70,9 @@ threshold = st.slider(
     "Warning probability cutoff",
     min_value=0.10,
     max_value=0.90,
-    value=0.25,
+    value=float(DEFAULT_THRESHOLD),
     step=0.05,
-    help="Selected using validation-set threshold analysis.",
+    help="Default 0.25 was selected on the validation set (see Model Card).",
 )
 
 
@@ -82,9 +82,7 @@ threshold = st.slider(
 
 st.header("1. Single Order Prediction")
 
-st.write(
-    "Enter checkout information to estimate late-delivery risk."
-)
+st.write("Enter checkout information to estimate late-delivery risk.")
 
 col1, col2, col3, col4, col5 = st.columns(5)
 
@@ -116,16 +114,10 @@ with col3:
     )
 
 with col4:
-    is_rainy = st.selectbox(
-        "Rainy weather?",
-        [0, 1],
-    )
+    is_rainy = st.selectbox("Rainy weather?", [0, 1])
 
 with col5:
-    is_peak_hour = st.selectbox(
-        "Peak hour?",
-        [0, 1],
-    )
+    is_peak_hour = st.selectbox("Peak hour?", [0, 1])
 
 
 if st.button("Predict Single Order", type="primary"):
@@ -151,23 +143,10 @@ if st.button("Predict Single Order", type="primary"):
         )
 
         if result["warn_late"]:
-
-            metric2.metric(
-                "Decision",
-                "HIGH LATE RISK",
-            )
-
-            st.warning(
-                "This order has a high predicted late-delivery risk."
-            )
-
+            metric2.metric("Decision", "HIGH LATE RISK")
+            st.warning("This order has a high predicted late-delivery risk.")
         else:
-
-            metric2.metric(
-                "Decision",
-                "NO WARNING",
-            )
-
+            metric2.metric("Decision", "NO WARNING")
             st.success(
                 "The predicted late-delivery probability is below the cutoff."
             )
@@ -200,87 +179,73 @@ uploaded_file = st.file_uploader(
     help="Upload a CSV with the five required checkout feature columns.",
 )
 
-
 if uploaded_file is not None:
-
     if st.button("Score Uploaded CSV", type="primary"):
-
         try:
             uploaded_file.seek(0)
-
-            batch_results = score_csv(
+            # Stored in session_state so results survive the page rerun
+            # that happens when the Download button is clicked.
+            st.session_state["batch_results"] = score_csv(
                 uploaded_file,
                 threshold=threshold,
             )
-
-            st.success("Batch prediction completed!")
-
-            valid_mask = batch_results["status"] == "OK"
-            rejected_mask = ~valid_mask
-
-            valid_count = int(valid_mask.sum())
-            rejected_count = int(rejected_mask.sum())
-
-            warning_count = int(
-                batch_results.loc[
-                    valid_mask, "warn_late"
-                ].sum()
-            )
-
-            total_count = len(batch_results)
-
-            m1, m2, m3, m4 = st.columns(4)
-
-            m1.metric("Total Orders", total_count)
-            m2.metric("Successfully Scored", valid_count)
-            m3.metric("Rejected Orders", rejected_count)
-            m4.metric("Late Warnings", warning_count)
-
-            st.subheader("Batch Prediction Results")
-
-            st.dataframe(
-                batch_results,
-                width="stretch",
-                hide_index=True,
-            )
-
-            # Display rejected orders separately.
-            if rejected_count > 0:
-
-                st.warning(
-                    f"{rejected_count} invalid row(s) were rejected. "
-                    "Their details have been logged in "
-                    "artifacts/rejected_orders.csv."
-                )
-
-                st.subheader("Rejected Orders")
-
-                st.dataframe(
-                    batch_results.loc[rejected_mask],
-                    width="stretch",
-                    hide_index=True,
-                )
-
-            else:
-
-                st.success(
-                    "All uploaded orders passed validation."
-                )
-
-            # Download prediction results.
-            csv_output = batch_results.to_csv(
-                index=False
-            ).encode("utf-8")
-
-            st.download_button(
-                label="Download Prediction Results",
-                data=csv_output,
-                file_name="deliveryiq_predictions.csv",
-                mime="text/csv",
-            )
-
         except Exception as err:
+            st.session_state.pop("batch_results", None)
             st.error(f"Batch processing failed: {err}")
+
+batch_results = st.session_state.get("batch_results")
+
+if batch_results is not None:
+
+    st.success("Batch prediction completed!")
+
+    valid_mask = batch_results["status"] == "OK"
+    rejected_mask = ~valid_mask
+
+    valid_count = int(valid_mask.sum())
+    rejected_count = int(rejected_mask.sum())
+    warning_count = int(batch_results.loc[valid_mask, "warn_late"].sum())
+    total_count = len(batch_results)
+
+    m1, m2, m3, m4 = st.columns(4)
+
+    m1.metric("Total Orders", total_count)
+    m2.metric("Successfully Scored", valid_count)
+    m3.metric("Rejected Orders", rejected_count)
+    m4.metric("Late Warnings", warning_count)
+
+    st.subheader("Batch Prediction Results")
+
+    st.dataframe(
+        batch_results,
+        width="stretch",
+        hide_index=True,
+    )
+
+    if rejected_count > 0:
+        st.warning(
+            f"{rejected_count} invalid row(s) were rejected. "
+            "Their details were logged in artifacts/rejected_orders.csv."
+        )
+
+        st.subheader("Rejected Orders")
+
+        st.dataframe(
+            batch_results.loc[rejected_mask],
+            width="stretch",
+            hide_index=True,
+        )
+    else:
+        st.success("All uploaded orders passed validation.")
+
+    csv_output = batch_results.to_csv(index=False).encode("utf-8")
+
+    st.download_button(
+        label="Download Prediction Results",
+        data=csv_output,
+        file_name="deliveryiq_predictions.csv",
+        mime="text/csv",
+    )
 
 
 # --------------------------------------------------
@@ -292,19 +257,9 @@ st.divider()
 st.header("3. Model Card")
 
 if MODEL_CARD_PATH.exists():
-
-    with st.expander(
-        "View Model Card and Model Limitations"
-    ):
-
-        model_card_text = MODEL_CARD_PATH.read_text(
-            encoding="utf-8"
-        )
-
-        st.markdown(model_card_text)
-
+    with st.expander("View Model Card and Model Limitations"):
+        st.markdown(MODEL_CARD_PATH.read_text(encoding="utf-8"))
 else:
-
     st.warning(
         "MODEL_CARD.md was not found. "
         "Please create the Model Card in the project folder."
